@@ -9,6 +9,8 @@ A focused Windows video player built for inspecting frames closely. Powered by l
 - **A/B looping** with single-key set/clear
 - **Variable playback speed** down to ⅛ × (no fast-forward — Player Sage is for studying frames, not skimming)
 - **Drag-and-drop** video files onto the window (or anywhere)
+- **Previous / Next** video in the same folder
+- **Video wall**: up to 16 videos at once in a grid, from any folders. Set the rows, Fit or Fill, and drag the list to reorder. Play, pause, seek and speed act on all videos; click a video to hear it.
 - Auto-update from GitHub Releases
 
 ## Keyboard
@@ -24,6 +26,8 @@ A focused Windows video player built for inspecting frames closely. Powered by l
 | `C`                    | Clear loop                                            |
 | `L`                    | Toggle loop of whole video                            |
 | `R` or `0`             | Reset zoom & pan                                      |
+| `N` / `Page Down`      | Next video in the folder                              |
+| `P` / `Page Up`        | Previous video in the folder                          |
 
 ## Mouse
 

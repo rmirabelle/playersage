@@ -23,6 +23,18 @@ struct PlaybackPrefs {
 
 const VIDEO_EXTENSIONS: [&str; 6] = ["mov", "mp4", "m4v", "mkv", "webm", "avi"];
 
+fn is_video(path: &str) -> bool {
+    std::path::Path::new(path)
+        .extension()
+        .map(|x| VIDEO_EXTENSIONS.contains(&x.to_string_lossy().to_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// The video files in `paths`, in the order given.
+pub fn video_paths(paths: &[String]) -> Vec<String> {
+    paths.iter().filter(|p| is_video(p)).cloned().collect()
+}
+
 /**
  * Compare two file names the way Windows Explorer does: ignore case, and
  * compare runs of digits as numbers, so "2.mp4" comes before "10.mp4".
@@ -60,10 +72,11 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /**
- * The video that follows `path` in the same folder, in file-name order.
- * Returns None when `path` is the last video in the folder.
+ * The video `step` places away from `path` in the same folder, in file-name
+ * order (+1 is the next video, -1 the previous one). Returns None when no
+ * video is at that place.
  */
-fn next_video(path: &str) -> Option<String> {
+fn sibling_video(path: &str, step: isize) -> Option<String> {
     let p = std::path::Path::new(path);
     let current = p.file_name()?.to_string_lossy().to_lowercase();
     let dir = match p.parent() {
@@ -87,8 +100,9 @@ fn next_video(path: &str) -> Option<String> {
         .collect();
     names.sort_by(|a, b| natural_cmp(a, b));
     let idx = names.iter().position(|n| n.to_lowercase() == current)?;
-    let next = names.get(idx + 1)?;
-    Some(dir.join(next).to_string_lossy().into_owned())
+    let target = idx.checked_add_signed(step)?;
+    let name = names.get(target)?;
+    Some(dir.join(name).to_string_lossy().into_owned())
 }
 
 fn prefs_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -149,14 +163,34 @@ impl PlayerState {
     }
 }
 
+/**
+ * The main player sends its state to the UI and saves its settings. A video
+ * wall tile does neither: it starts muted, always loops, and the wall reads
+ * its state when the UI asks.
+ */
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlayerRole {
+    Main,
+    Tile,
+}
+
 pub struct Player {
     mpv: Arc<Mpv>,
     state: Arc<Mutex<PlayerState>>,
     app: AppHandle,
+    role: PlayerRole,
 }
 
 impl Player {
     pub fn new(app: AppHandle, parent_hwnd: isize) -> anyhow::Result<Self> {
+        Self::create(app, parent_hwnd, PlayerRole::Main)
+    }
+
+    pub fn new_tile(app: AppHandle, parent_hwnd: isize) -> anyhow::Result<Self> {
+        Self::create(app, parent_hwnd, PlayerRole::Tile)
+    }
+
+    fn create(app: AppHandle, parent_hwnd: isize, role: PlayerRole) -> anyhow::Result<Self> {
         let parent_hwnd_i64 = parent_hwnd as i64;
         let mpv = Mpv::with_initializer(|init| {
             init.set_option("wid", parent_hwnd_i64)?;
@@ -174,7 +208,10 @@ impl Player {
         .map_err(|e| anyhow::anyhow!("mpv init failed: {e:?}"))?;
 
         let mut initial = PlayerState::new();
-        if let Some(prefs) = read_prefs(&app) {
+        if role == PlayerRole::Tile {
+            let _ = mpv.set_property("mute", true);
+            let _ = mpv.set_property("loop-file", "inf");
+        } else if let Some(prefs) = read_prefs(&app) {
             let _ = mpv.set_property("speed", prefs.speed.clamp(0.0625, 16.0));
             let _ = mpv.set_property("loop-file", if prefs.loop_file { "inf" } else { "no" });
             initial.play_next = prefs.play_next;
@@ -221,7 +258,7 @@ impl Player {
                                 match (name, change) {
                                     ("eof-reached", PropertyData::Flag(true)) => {
                                         if s.play_next {
-                                            next = s.path.as_deref().and_then(next_video);
+                                            next = s.path.as_deref().and_then(|p| sibling_video(p, 1));
                                         }
                                     }
                                     ("pause", PropertyData::Flag(paused)) => {
@@ -256,7 +293,9 @@ impl Player {
                                 }
                                 let snap = s.clone();
                                 drop(s);
-                                let _ = app.emit("player-state", snap);
+                                if role == PlayerRole::Main {
+                                    let _ = app.emit("player-state", snap);
+                                }
                                 if let Some(path) = next {
                                     // mpv pauses at the end of a file, so unpause after the load.
                                     if mpv_command_args(&mpv, &["loadfile", &path]).is_ok() {
@@ -272,7 +311,7 @@ impl Player {
                 }
             })?;
 
-        Ok(Self { mpv, state, app })
+        Ok(Self { mpv, state, app, role })
     }
 
     pub fn load(&self, path: &str) -> anyhow::Result<()> {
@@ -283,6 +322,18 @@ impl Player {
             .set_property("pause", false)
             .map_err(|e| anyhow::anyhow!("unpause: {e:?}"))?;
         Ok(())
+    }
+
+    /// Load the video `step` places away in the same folder (+1 next,
+    /// -1 previous). Does nothing at the first or last video.
+    pub fn load_sibling(&self, step: isize) -> anyhow::Result<()> {
+        let Some(path) = self.snapshot().path else {
+            return Ok(());
+        };
+        match sibling_video(&path, step) {
+            Some(target) => self.load(&target),
+            None => Ok(()),
+        }
     }
 
     /// With keep-open, mpv pauses on the last frame at end of file and
@@ -458,12 +509,45 @@ impl Player {
             s.play_next = enabled;
             s.clone()
         };
-        let _ = self.app.emit("player-state", snap);
+        self.emit_state(snap);
         self.save_prefs();
+    }
+
+    fn emit_state(&self, snap: PlayerState) {
+        if self.role == PlayerRole::Main {
+            let _ = self.app.emit("player-state", snap);
+        }
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        let _ = self.mpv.set_property("mute", muted);
+    }
+
+    /// Fill: scale the video up to cover its window and cut the sides. Off:
+    /// fit the whole video in the window.
+    pub fn set_fill(&self, fill: bool) {
+        let _ = self.mpv.set_property("panscan", if fill { 1.0 } else { 0.0 });
+    }
+
+    /// Seek to `fraction` (0 to 1) of the video's length.
+    pub fn seek_fraction(&self, fraction: f64) -> anyhow::Result<()> {
+        if !self.snapshot().loaded {
+            return Ok(());
+        }
+        let pct = (fraction.clamp(0.0, 1.0) * 100.0).to_string();
+        mpv_command_args(&self.mpv, &["seek", &pct, "absolute-percent"])
+            .map_err(|e| anyhow::anyhow!("seek_fraction: {e}"))
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.mpv.get_property::<bool>("pause").unwrap_or(true)
     }
 
     /// Write the current speed, loop and play-next settings to disk.
     fn save_prefs(&self) {
+        if self.role != PlayerRole::Main {
+            return;
+        }
         let prefs = PlaybackPrefs {
             play_next: self.state.lock().play_next,
             speed: self.get_f64("speed").unwrap_or(1.0),
@@ -502,7 +586,7 @@ impl Player {
             s.position = 0.0;
             s.clone()
         };
-        let _ = self.app.emit("player-state", snap);
+        self.emit_state(snap);
         Ok(())
     }
 

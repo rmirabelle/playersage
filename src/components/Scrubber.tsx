@@ -7,6 +7,8 @@ type Props = {
   loopA: number | null;
   loopB: number | null;
   disabled: boolean;
+  /** Seek to `t` seconds. Without it, the bar seeks the main player. */
+  onSeek?: (t: number) => Promise<unknown>;
 };
 
 /** Smallest gap between the A and B points, in seconds. */
@@ -16,7 +18,7 @@ const MIN_GAP = 0.05;
  * Seek bar. When an A-B loop is set, it shows a handle at each loop point.
  * Drag a handle to move that point; the video shows the frame under it.
  */
-export function Scrubber({ position, duration, loopA, loopB, disabled }: Props) {
+export function Scrubber({ position, duration, loopA, loopB, disabled, onSeek }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
   const pending = useRef<(() => Promise<unknown>) | null>(null);
@@ -68,7 +70,8 @@ export function Scrubber({ position, duration, loopA, loopB, disabled }: Props) 
     el.addEventListener("pointercancel", up);
   };
 
-  const seekTo = (t: number) => send(() => invoke("seek", { seconds: t }));
+  const seekTo = (t: number) =>
+    send(() => (onSeek ? onSeek(t) : invoke("seek", { seconds: t })));
 
   const moveA = (t: number) => {
     const max = loopB !== null ? loopB - MIN_GAP : duration;

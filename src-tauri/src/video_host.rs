@@ -9,7 +9,7 @@
  * GWLP_USERDATA so the wndproc can reach the player without globals.
  */
 use std::ptr;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use tauri::Emitter;
@@ -59,13 +59,25 @@ fn wide(s: &str) -> Vec<u16> {
 struct HostData {
     player: PlayerSlot,
     drag: parking_lot::Mutex<Option<DragState>>,
-    /**
-     * Last pointer zone sent to the UI: 0 = away from the bottom edge,
-     * 1 = near it, ZONE_UNKNOWN = not sent yet. Used to show the control
-     * bar in full screen.
-     */
-    pointer_zone: AtomicU8,
+    role: HostRole,
+    /// True when the bottom of this window is the bottom of the video area.
+    at_bottom: AtomicBool,
 }
+
+/// The main video window, or tile `n` of the video wall.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HostRole {
+    Main,
+    Tile(usize),
+}
+
+/**
+ * Last pointer zone sent to the UI: 0 = away from the bottom edge, 1 = near
+ * it, ZONE_UNKNOWN = not sent yet. Used to show the control bar in full
+ * screen. All video windows share it, so moving from one tile to the next
+ * sends a change only when the zone really changes.
+ */
+static POINTER_ZONE: AtomicU8 = AtomicU8::new(ZONE_UNKNOWN);
 
 const ZONE_UNKNOWN: u8 = 2;
 /// Height of the strip at the bottom of the video that reveals the controls.
@@ -133,8 +145,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                         let dx = (last.0 - anchor.0).abs();
                         let dy = (last.1 - anchor.1).abs();
                         if dx <= CLICK_THRESHOLD_PX && dy <= CLICK_THRESHOLD_PX {
-                            if let Some(p) = d.player.read().as_ref() {
-                                let _ = p.toggle_play_pause();
+                            let player = d.player.read().as_ref().cloned();
+                            if let Some(p) = player {
+                                match d.role {
+                                    HostRole::Main => {
+                                        let _ = p.toggle_play_pause();
+                                    }
+                                    HostRole::Tile(i) => crate::wall_select(&p.app_handle(), i),
+                                }
                             }
                         }
                     }
@@ -167,8 +185,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             if let Some(d) = data {
                 let y = hiword_signed(l.0 as usize);
                 let (_, ch) = client_size(hwnd);
-                let zone = (y >= ch - BOTTOM_ZONE_PX) as u8;
-                if d.pointer_zone.swap(zone, Ordering::Relaxed) != zone {
+                let zone =
+                    (d.at_bottom.load(Ordering::Relaxed) && y >= ch - BOTTOM_ZONE_PX) as u8;
+                if POINTER_ZONE.swap(zone, Ordering::Relaxed) != zone {
                     if let Some(p) = d.player.read().as_ref() {
                         let _ = p.app_handle().emit("video-pointer", zone == 1);
                     }
@@ -194,10 +213,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             // VK codes: SPACE=0x20, LEFT=0x25, RIGHT=0x27, '0'=0x30,
             // 'A'=0x41, 'B'=0x42, 'C'=0x43, 'R'=0x52.
             // 'F'=0x46 / F11=0x7A toggle full screen, ESC=0x1B leaves it.
+            // 'N'=0x4E / PAGE DOWN=0x22 next video, 'P'=0x50 / PAGE UP=0x21 previous.
             let vk = w.0 as u32;
             if let Some(d) = data {
                 let player = d.player.read().as_ref().cloned();
-                if let Some(p) = player {
+                if let (Some(p), HostRole::Tile(_)) = (player.as_ref(), d.role) {
+                    if let Some(r) = tile_key(p, vk) {
+                        return r;
+                    }
+                } else if let Some(p) = player {
                     match vk {
                         0x20 => {
                             let _ = p.toggle_play_pause();
@@ -217,6 +241,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                         }
                         0x43 => {
                             p.clear_loop();
+                            return LRESULT(0);
+                        }
+                        0x4E | 0x22 | 0x50 | 0x21 => {
+                            let step = if vk == 0x4E || vk == 0x22 { 1 } else { -1 };
+                            let _ = p.load_sibling(step);
                             return LRESULT(0);
                         }
                         0x46 | 0x7A | 0x1B => {
@@ -262,6 +291,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     DefWindowProcW(hwnd, msg, w, l)
 }
 
+/**
+ * Keys on a video wall tile. Play, pause and seek act on all tiles; zoom
+ * reset acts on this tile. Returns None for keys the wall does not use.
+ */
+unsafe fn tile_key(p: &Arc<Player>, vk: u32) -> Option<LRESULT> {
+    let app = p.app_handle();
+    match vk {
+        0x20 => crate::wall_toggle_play(&app),
+        0x30 | 0x52 => p.reset_view(),
+        0x25 | 0x27 => {
+            let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+            let step = if ctrl { 1.0 } else if shift { 20.0 } else { 5.0 };
+            crate::wall_seek_relative(&app, if vk == 0x25 { -step } else { step });
+        }
+        0x46 | 0x7A | 0x1B => {
+            let target = if vk == 0x1B { Some(false) } else { None };
+            std::thread::spawn(move || crate::apply_fullscreen(&app, target));
+        }
+        _ => return None,
+    }
+    Some(LRESULT(0))
+}
+
 fn ensure_class_registered() {
     CLASS_REGISTERED.get_or_init(|| unsafe {
         let class_name = wide(CLASS_NAME);
@@ -293,7 +346,7 @@ pub struct VideoHost {
 }
 
 impl VideoHost {
-    pub fn create(parent: isize) -> Result<Self, String> {
+    pub fn create(parent: isize, role: HostRole) -> Result<Self, String> {
         ensure_class_registered();
         let class_name = wide(CLASS_NAME);
         let title = wide("");
@@ -322,12 +375,14 @@ impl VideoHost {
         let data = Box::into_raw(Box::new(HostData {
             player: player_slot.clone(),
             drag: parking_lot::Mutex::new(None),
-            pointer_zone: AtomicU8::new(ZONE_UNKNOWN),
+            role,
+            at_bottom: AtomicBool::new(true),
         })) as *const HostData;
 
         let drop_target: IDropTarget = VideoDropTarget {
             player: player_slot.clone(),
             hwnd: hwnd.0 as isize,
+            role,
         }
         .into();
 
@@ -392,10 +447,15 @@ impl VideoHost {
     }
 
     /// Forget the last pointer zone so the next mouse move is always sent.
-    pub fn reset_pointer_zone(&self) {
+    pub fn reset_pointer_zone() {
+        POINTER_ZONE.store(ZONE_UNKNOWN, Ordering::Relaxed);
+    }
+
+    /// Set whether the bottom of this window is the bottom of the video area.
+    pub fn set_at_bottom(&self, at_bottom: bool) {
         unsafe { &*self.data }
-            .pointer_zone
-            .store(ZONE_UNKNOWN, Ordering::Relaxed);
+            .at_bottom
+            .store(at_bottom, Ordering::Relaxed);
     }
 
     pub fn attach_player(&self, player: Arc<Player>) {
@@ -409,6 +469,7 @@ struct VideoDropTarget {
     /// HWND of the video host, used to grab focus after a successful drop
     /// so subsequent keyboard input goes to our wndproc.
     hwnd: isize,
+    role: HostRole,
 }
 
 #[allow(non_snake_case)]
@@ -457,11 +518,22 @@ impl IDropTarget_Impl for VideoDropTarget_Impl {
     ) -> windows::core::Result<()> {
         unsafe {
             *pdwEffect = DROPEFFECT_COPY;
-            if let Some(path) = first_file_path(pDataObj) {
-                if let Some(p) = self.player.read().as_ref() {
-                    let _ = p.load(&path);
-                    // Grab keyboard focus so arrow keys / space / A-B etc. work
-                    // immediately without requiring a separate click.
+            let paths = file_paths(pDataObj);
+            let player = self.player.read().as_ref().cloned();
+            if let (Some(p), false) = (player, paths.is_empty()) {
+                let videos = crate::player::video_paths(&paths);
+                if videos.len() > 1 {
+                    // Several videos: show them all on a video wall.
+                    crate::open_wall(&p.app_handle(), videos);
+                } else {
+                    let path = videos.into_iter().next().unwrap_or_else(|| paths[0].clone());
+                    match self.role {
+                        HostRole::Main => {
+                            let _ = p.load(&path);
+                        }
+                        HostRole::Tile(i) => crate::wall_replace(&p.app_handle(), i, &path),
+                    }
+                    // Take keyboard focus so the shortcut keys work at once.
                     let _ = SetFocus(HWND(self.hwnd as *mut _));
                 }
             }
@@ -485,28 +557,26 @@ unsafe fn data_has_files(data: Option<&IDataObject>) -> bool {
     d.QueryGetData(&drop_format()).is_ok()
 }
 
-unsafe fn first_file_path(data: Option<&IDataObject>) -> Option<String> {
-    let d = data?;
-    let medium = d.GetData(&drop_format()).ok()?;
-    let hdrop = HDROP(medium.u.hGlobal.0 as *mut _);
-    // Count is 0xFFFFFFFF probe; pass empty buffer to get item count.
-    let mut empty = [0u16; 0];
-    let count = DragQueryFileW(hdrop, 0xFFFFFFFF, Some(&mut empty));
-    if count == 0 {
-        DragFinish(hdrop);
-        return None;
-    }
-    // Probe length of first path.
-    let needed = DragQueryFileW(hdrop, 0, None) as usize;
-    let mut buf = vec![0u16; needed + 1];
-    let n = DragQueryFileW(hdrop, 0, Some(&mut buf)) as usize;
-    let path = if n > 0 {
-        Some(String::from_utf16_lossy(&buf[..n]))
-    } else {
-        None
+/// All file paths in a drop, in the order the shell gives them.
+unsafe fn file_paths(data: Option<&IDataObject>) -> Vec<String> {
+    let Some(d) = data else { return Vec::new() };
+    let Ok(medium) = d.GetData(&drop_format()) else {
+        return Vec::new();
     };
+    let hdrop = HDROP(medium.u.hGlobal.0 as *mut _);
+    // Index 0xFFFFFFFF asks for the number of files.
+    let count = DragQueryFileW(hdrop, 0xFFFFFFFF, None);
+    let mut paths = Vec::new();
+    for i in 0..count {
+        let needed = DragQueryFileW(hdrop, i, None) as usize;
+        let mut buf = vec![0u16; needed + 1];
+        let n = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
+        if n > 0 {
+            paths.push(String::from_utf16_lossy(&buf[..n]));
+        }
+    }
     DragFinish(hdrop);
-    path
+    paths
 }
 
 unsafe impl Send for VideoHost {}
