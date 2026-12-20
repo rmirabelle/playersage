@@ -519,6 +519,18 @@ impl Player {
         }
     }
 
+    pub fn volume(&self) -> anyhow::Result<f64> {
+        self.mpv
+            .get_property("volume")
+            .map_err(|e| anyhow::anyhow!("get volume: {e:?}"))
+    }
+
+    pub fn set_volume(&self, volume: f64) -> anyhow::Result<()> {
+        self.mpv
+            .set_property("volume", volume)
+            .map_err(|e| anyhow::anyhow!("set volume: {e:?}"))
+    }
+
     pub fn set_muted(&self, muted: bool) {
         let _ = self.mpv.set_property("mute", muted);
     }

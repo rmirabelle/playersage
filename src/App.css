@@ -48,3 +48,60 @@ body {
   overflow: hidden;
   user-select: none;
 }
+
+.player-toolbar > * {
+  flex-shrink: 0;
+}
+
+.player-toolbar > .player-timeline {
+  flex: 1 0 13rem;
+}
+
+@media (max-width: 79rem) {
+  .player-toolbar:not(.wall-toolbar) > .player-timeline {
+    order: -1;
+    flex-basis: 100%;
+  }
+}
+
+@media (max-width: 65rem) {
+  .player-toolbar {
+    column-gap: 0.5rem;
+  }
+
+  .source-tools button {
+    width: 2rem;
+    height: 2rem;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .source-label,
+  .update-label {
+    display: none;
+  }
+
+  .speed-tools button {
+    padding-inline: 0.25rem;
+  }
+}
+
+@media (max-width: 57rem) {
+  .player-toolbar {
+    column-gap: 0.25rem;
+    padding-inline: 0.5rem;
+  }
+
+  .wall-toolbar > .player-timeline {
+    order: -1;
+    flex-basis: 100%;
+  }
+
+  .transport-tools button {
+    width: 1.75rem;
+  }
+
+  .volume-control input {
+    width: 3rem;
+  }
+}

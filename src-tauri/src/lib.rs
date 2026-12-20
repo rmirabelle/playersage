@@ -198,6 +198,24 @@ fn get_wall_state(app: tauri::AppHandle) -> WallState {
 }
 
 #[tauri::command]
+fn get_volume(state: State<'_, AppState>) -> Result<f64, String> {
+    let player = state.player.lock().clone().ok_or("player not ready")?;
+    player.volume().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_volume(volume: u8, state: State<'_, AppState>) -> Result<(), String> {
+    let volume = f64::from(volume.min(100));
+    let player = state.player.lock().clone().ok_or("player not ready")?;
+    player.set_volume(volume).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let Some(wall) = state.wall.lock().as_mut() {
+        wall.set_volume(volume).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn load_file(path: String, state: State<'_, AppState>) -> Result<(), String> {
     let player = state.player.lock().clone().ok_or("player not ready")?;
     player.load(&path).map_err(|e| e.to_string())?;
@@ -509,6 +527,8 @@ pub fn run() {
             reset_view,
             toggle_play_pause,
             set_speed,
+            get_volume,
+            set_volume,
             set_loop_a,
             set_loop_b,
             set_loop_point,

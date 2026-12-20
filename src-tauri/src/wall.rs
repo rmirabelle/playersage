@@ -67,6 +67,7 @@ pub struct Wall {
     entries: Vec<Entry>,
     /// Pool index of the tile that plays sound.
     selected_tile: usize,
+    volume: f64,
     fill: bool,
     /// False while a dialog covers the video area.
     visible: bool,
@@ -81,6 +82,7 @@ impl Wall {
             tiles: Vec::new(),
             entries: Vec::new(),
             selected_tile: 0,
+            volume: 100.0,
             fill: false,
             visible: true,
             shown: false,
@@ -145,6 +147,7 @@ impl Wall {
             t.player.reset_view();
             t.player.set_fill(self.fill);
             t.player.set_muted(true);
+            t.player.set_volume(self.volume)?;
             t.player.load(&path)?;
             self.entries.push(Entry { path, tile });
         }
@@ -247,6 +250,14 @@ impl Wall {
             self.selected_tile = tile;
             self.apply_audio();
         }
+    }
+
+    pub fn set_volume(&mut self, volume: f64) -> anyhow::Result<()> {
+        for tile in self.live() {
+            tile.player.set_volume(volume)?;
+        }
+        self.volume = volume;
+        Ok(())
     }
 
     pub fn set_fill(&mut self, fill: bool) {

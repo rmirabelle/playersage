@@ -10,6 +10,7 @@ A focused Windows video player built for inspecting frames closely. Powered by l
 - **Variable playback speed** down to ⅛ × (no fast-forward — Player Sage is for studying frames, not skimming)
 - **Drag-and-drop** video files onto the window (or anywhere)
 - **Previous / Next** video in the same folder
+- **Volume and mute** for the current video or selected wall tile. Click the speaker to mute or restore the previous level. Use the arrow keys to adjust a focused volume slider.
 - **Video wall**: up to 16 videos at once in a grid, from any folders. Set the rows, Fit or Fill, and drag the list to reorder. Play, pause, seek and speed act on all videos; click a video to hear it.
 - Auto-update from GitHub Releases
 

@@ -20,6 +20,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import { AboutDialog } from "./components/AboutDialog";
+import { VolumeControl } from "./components/VolumeControl";
 import { WallPanel } from "./components/WallPanel";
 import { Scrubber } from "./components/Scrubber";
 import { checkForUpdate, type UpdateInfo } from "./lib/updater";
@@ -566,105 +567,117 @@ export default function App() {
 
       <div
         className={
-          "border-t border-border bg-card px-4 py-3 items-center gap-3 " +
+          "player-toolbar shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border bg-card px-3 py-2 " +
+          (onWall ? "wall-toolbar " : "") +
           (fullscreen && !controlsShown ? "hidden" : "flex")
         }
       >
-        <button
-          onClick={openFile}
-          className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-muted hover:bg-accent text-sm transition"
-          title="Open video"
-        >
-          <FolderOpen size={16} />
-          Open
-        </button>
-
-        <button
-          onClick={toggleWall}
-          className={
-            "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm transition " +
-            (panelOpen
-              ? "bg-primary text-primary-foreground hover:opacity-90"
-              : "bg-muted hover:bg-accent")
-          }
-          title={panelOpen ? "Hide the video wall panel" : "Show the video wall panel"}
-        >
-          <LayoutGrid size={16} />
-          Wall
-        </button>
-
-        {!onWall && (
+        <div className="source-tools flex items-center gap-1">
           <button
-            onClick={() => invoke("stop").catch(() => {})}
-            disabled={!state.loaded}
-            className="flex items-center justify-center w-9 h-9 rounded-md bg-muted hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition"
-            title="Stop"
+            onClick={openFile}
+            className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-muted hover:bg-accent text-sm transition"
+            aria-label="Open video"
+            title="Open video"
           >
-            <Square size={14} />
+            <FolderOpen size={16} />
+            <span className="source-label">Open</span>
           </button>
-        )}
 
-        <button
-          onClick={togglePlay}
-          disabled={!onWall && !state.loaded && !state.stopped}
-          className="flex items-center justify-center w-9 h-9 rounded-md bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition"
-          title={(playing ? "Pause" : "Play") + (onWall ? " all videos" : "")}
-        >
-          {playing ? <Pause size={16} /> : <Play size={16} />}
-        </button>
+          <button
+            onClick={toggleWall}
+            className={
+              "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm transition " +
+              (panelOpen
+                ? "bg-primary text-primary-foreground hover:opacity-90"
+                : "bg-muted hover:bg-accent")
+            }
+            aria-label="Video wall"
+            aria-expanded={panelOpen}
+            title={panelOpen ? "Hide the video wall panel" : "Show the video wall panel"}
+          >
+            <LayoutGrid size={16} />
+            <span className="source-label">Wall</span>
+          </button>
+        </div>
+
+        <div className="transport-tools flex items-center gap-1">
+          {!onWall && (
+            <button
+              onClick={() => invoke("stop").catch(() => {})}
+              disabled={!state.loaded}
+              className="flex items-center justify-center w-9 h-9 rounded-md bg-muted hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition"
+              title="Stop"
+            >
+              <Square size={14} />
+            </button>
+          )}
+
+          <button
+            onClick={togglePlay}
+            disabled={!onWall && !state.loaded && !state.stopped}
+            className="flex items-center justify-center w-9 h-9 rounded-md bg-primary text-primary-foreground hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition"
+            title={(playing ? "Pause" : "Play") + (onWall ? " all videos" : "")}
+          >
+            {playing ? <Pause size={16} /> : <Play size={16} />}
+          </button>
+
+          {!onWall && (
+            <>
+              <button
+                onClick={() =>
+                  invoke("load_sibling", { step: -1 }).catch(() => {})
+                }
+                disabled={!state.path}
+                className="flex items-center justify-center w-8 h-9 rounded-md bg-muted hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition"
+                title="Previous video in folder (P or Page Up)"
+              >
+                <SkipBack size={14} />
+              </button>
+
+              <button
+                onClick={() =>
+                  invoke("load_sibling", { step: 1 }).catch(() => {})
+                }
+                disabled={!state.path}
+                className="flex items-center justify-center w-8 h-9 rounded-md bg-muted hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition"
+                title="Next video in folder (N or Page Down)"
+              >
+                <SkipForward size={14} />
+              </button>
+            </>
+          )}
+        </div>
+
+        <VolumeControl />
+
+        <div className="player-timeline flex items-center gap-2">
+          <span className="text-xs tabular-nums text-muted-foreground shrink-0 text-right">
+            {formatTime(position)}
+          </span>
+
+          <Scrubber
+            position={position}
+            duration={duration}
+            loopA={onWall ? null : state.loop_a}
+            loopB={onWall ? null : state.loop_b}
+            disabled={!loaded}
+            onSeek={
+              onWall
+                ? (t) =>
+                    invoke("wall_seek", {
+                      fraction: duration > 0 ? t / duration : 0,
+                    })
+                : undefined
+            }
+          />
+
+          <span className="text-xs tabular-nums text-muted-foreground shrink-0">
+            {formatTime(duration)}
+          </span>
+        </div>
 
         {!onWall && (
-          <>
-            <button
-              onClick={() =>
-                invoke("load_sibling", { step: -1 }).catch(() => {})
-              }
-              disabled={!state.path}
-              className="flex items-center justify-center w-8 h-9 rounded-md bg-muted hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition"
-              title="Previous video in folder (P or Page Up)"
-            >
-              <SkipBack size={14} />
-            </button>
-
-            <button
-              onClick={() =>
-                invoke("load_sibling", { step: 1 }).catch(() => {})
-              }
-              disabled={!state.path}
-              className="flex items-center justify-center w-8 h-9 rounded-md bg-muted hover:bg-accent disabled:opacity-40 disabled:cursor-not-allowed transition"
-              title="Next video in folder (N or Page Down)"
-            >
-              <SkipForward size={14} />
-            </button>
-          </>
-        )}
-
-        <span className="text-xs tabular-nums text-muted-foreground w-20 text-right">
-          {formatTime(position)}
-        </span>
-
-        <Scrubber
-          position={position}
-          duration={duration}
-          loopA={onWall ? null : state.loop_a}
-          loopB={onWall ? null : state.loop_b}
-          disabled={!loaded}
-          onSeek={
-            onWall
-              ? (t) =>
-                  invoke("wall_seek", {
-                    fraction: duration > 0 ? t / duration : 0,
-                  })
-              : undefined
-          }
-        />
-
-        <span className="text-xs tabular-nums text-muted-foreground w-20">
-          {formatTime(duration)}
-        </span>
-
-        {!onWall && (
-          <>
+          <div className="flex items-center gap-1.5">
             <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted/60 text-xs font-semibold tabular-nums">
               <span
                 className={
@@ -739,10 +752,10 @@ export default function App() {
               />
               Play Next
             </label>
-          </>
+          </div>
         )}
 
-        <div className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-muted/60">
+        <div className="speed-tools flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-muted/60">
           {SPEEDS.map((s) => {
             const active = Math.abs((speed || 1) - s.value) < 0.001;
             return (
@@ -768,39 +781,42 @@ export default function App() {
           })}
         </div>
 
-        <button
-          onClick={() =>
-            invoke(onWall ? "wall_reset_view" : "reset_view").catch(() => {})
-          }
-          disabled={!loaded}
-          className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted hover:bg-accent text-xs tabular-nums disabled:opacity-40 disabled:cursor-not-allowed transition"
-          title={
-            onWall
-              ? "Reset zoom & pan on all videos"
-              : "Reset zoom & pan (or double-click the video)"
-          }
-        >
-          <ZoomIn size={14} />
-          {Math.round((zoom || 1) * 100)}%
-        </button>
-
-        <button
-          onClick={() => invoke("toggle_fullscreen").catch(() => {})}
-          className="flex items-center justify-center w-8 h-7 rounded-md bg-muted/60 text-muted-foreground hover:bg-accent transition"
-          title={fullscreen ? "Exit full screen (F or Esc)" : "Full screen (F)"}
-        >
-          {fullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
-        </button>
-        {startupUpdate && (
+        <div className="flex items-center gap-1">
           <button
-            onClick={() => setAboutOpen(true)}
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition"
-            title={`Version ${startupUpdate.latestVersion} is available`}
+            onClick={() =>
+              invoke(onWall ? "wall_reset_view" : "reset_view").catch(() => {})
+            }
+            disabled={!loaded}
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-muted hover:bg-accent text-xs tabular-nums disabled:opacity-40 disabled:cursor-not-allowed transition"
+            title={
+              onWall
+                ? "Reset zoom & pan on all videos"
+                : "Reset zoom & pan (or double-click the video)"
+            }
           >
-            <Download size={14} />
-            Update
+            <ZoomIn size={14} />
+            {Math.round((zoom || 1) * 100)}%
           </button>
-        )}
+
+          <button
+            onClick={() => invoke("toggle_fullscreen").catch(() => {})}
+            className="flex items-center justify-center w-8 h-7 rounded-md bg-muted/60 text-muted-foreground hover:bg-accent transition"
+            title={fullscreen ? "Exit full screen (F or Esc)" : "Full screen (F)"}
+          >
+            {fullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
+          </button>
+          {startupUpdate && (
+            <button
+              onClick={() => setAboutOpen(true)}
+              className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:opacity-90 transition"
+              title={`Version ${startupUpdate.latestVersion} is available`}
+              aria-label="Update available"
+            >
+              <Download size={14} />
+              <span className="update-label">Update</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <AboutDialog
